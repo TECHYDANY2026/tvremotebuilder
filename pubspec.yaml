@@ -1,0 +1,13 @@
+name: tv_remote
+description: Pair-by-code remote for Android TV / Google TV.
+version: 1.0.0+1
+publish_to: none
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+dependencies:
+  flutter:
+    sdk: flutter
+  androidtv_direct: ^1.0.0
+  shared_preferences: ^2.2.0
+flutter:
+  uses-material-design: true
