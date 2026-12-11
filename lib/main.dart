@@ -37,6 +37,9 @@ abstract class Conn {
   Future<void> key(String k);
   Future<void> open(Map<String, String> shortcut);
   Future<void> close();
+  Future<void> text(String t);
+  Future<bool> fieldActive() async => false;
+  void resetText() {}
 }
 
 // ---- Method 1: Wi-Fi pairing code (Android TV / Google TV) ----
@@ -52,6 +55,9 @@ class WifiConn extends Conn {
     'home': TvKey.home,
     'back': TvKey.back,
     'voice': TvKey.assist, // VERIFY name if build fails
+    'volup': TvKey.volumeUp,
+    'voldown': TvKey.volumeDown,
+    'mute': TvKey.volumeMute, // VERIFY name if build fails
   };
   @override
   Future<void> key(String k) async => r.press(_m[k]!);
@@ -65,6 +71,14 @@ class WifiConn extends Conn {
 
   @override
   Future<void> close() => r.close();
+  @override
+  Future<bool> fieldActive() async => r.textField != null;
+  @override
+  Future<void> text(String t) async {
+    final f = r.textField;
+    if (f == null) throw Exception('Select a search box on the TV first');
+    await f.setText(t);
+  }
 }
 
 // ---- Method 2: Bluetooth (phone acts as a Bluetooth keyboard/remote) ----
@@ -82,6 +96,29 @@ class BtConn extends Conn {
   }
   @override
   Future<void> close() async {}
+  String _last = '';
+  Future<void> _q = Future.value();
+  @override
+  void resetText() => _last = '';
+  @override
+  Future<void> text(String t) {
+    _q = _q.then((_) async {
+      var p = 0;
+      while (p < _last.length && p < t.length && _last[p] == t[p]) {
+        p++;
+      }
+      for (var i = _last.length; i > p; i--) {
+        await nat('hidKey', 'bksp');
+        await Future.delayed(const Duration(milliseconds: 20));
+      }
+      for (final ch in t.substring(p).split('')) {
+        await nat('hidChar', ch);
+        await Future.delayed(const Duration(milliseconds: 20));
+      }
+      _last = t;
+    });
+    return _q;
+  }
 }
 
 // ---- Method 3: this app on the TV + this app on the phone ----
@@ -106,6 +143,20 @@ class LinkConn extends Conn {
 
   @override
   Future<void> close() => ws.close();
+  @override
+  Future<void> text(String t) async => ws.add(jsonEncode({'t': 'text', 'v': t}));
+  @override
+  Future<bool> fieldActive() async {
+    ws.add(jsonEncode({'t': 'field'}));
+    try {
+      final m = await bc
+          .firstWhere((e) => e is String && jsonDecode(e).containsKey('field'))
+          .timeout(const Duration(seconds: 2));
+      return jsonDecode(m)['field'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
 }
 
 class HomePage extends StatelessWidget {
@@ -211,7 +262,10 @@ class _ConnectPageState extends State<ConnectPage> {
       fp = paired.fingerprint as String;
       await prefs.setString('fp_$ip', fp);
     }
-    return WifiConn(await TvRemote.connect(ip, identity: id, fingerprint: fp));
+    return WifiConn(await TvRemote.connect(ip,
+        identity: id,
+        fingerprint: fp,
+        features: {...TvFeature.defaults, TvFeature.ime}));
   }
 
   Future<Conn?> _link(String ip) async {
@@ -398,7 +452,16 @@ class _ReceiverPageState extends State<ReceiverPage> {
         }
         switch (j['t']) {
           case 'key':
-            await nat('a11yKey', j['k']);
+            final k = j['k'] as String;
+            if (k == 'volup' || k == 'voldown' || k == 'mute') {
+              await nat('volume', k);
+            } else {
+              await nat('a11yKey', k);
+            }
+          case 'text':
+            await nat('setText', j['v']);
+          case 'field':
+            ws.add(jsonEncode({'field': await nat<bool>('hasField') ?? false}));
           case 'launch':
             await nat('launch', {'pkg': j['pkg'], 'url': j['url']});
           case 'apps':
@@ -462,6 +525,38 @@ class _RemotePageState extends State<RemotePage> {
       Map<String, String>.from(e)
   ];
   void _save() => prefs.setString('shortcuts', jsonEncode(sc));
+
+  final _ctl = TextEditingController();
+  final _focus = FocusNode();
+  Timer? _poll;
+  bool _active = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // When a search box gets selected on the TV, pop up the phone keyboard.
+    _poll = Timer.periodic(const Duration(milliseconds: 900), (_) async {
+      var a = false;
+      try {
+        a = await widget.conn.fieldActive();
+      } catch (_) {}
+      if (!mounted) return;
+      if (a && !_active) {
+        _ctl.clear();
+        widget.conn.resetText();
+        _focus.requestFocus();
+      }
+      _active = a;
+    });
+  }
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    _ctl.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
 
   Future<void> _run(Future<void> Function() f) async {
     try {
@@ -606,6 +701,27 @@ class _RemotePageState extends State<RemotePage> {
                 _b(Icons.home, 'home'),
                 _b(Icons.mic, 'voice'),
               ]),
+              Row(mainAxisSize: MainAxisSize.min, children: [
+                _b(Icons.volume_down, 'voldown'),
+                _b(Icons.volume_off, 'mute'),
+                _b(Icons.volume_up, 'volup'),
+              ]),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+                child: SizedBox(
+                  width: 320,
+                  child: TextField(
+                    controller: _ctl,
+                    focusNode: _focus,
+                    decoration: const InputDecoration(
+                        labelText: 'Type on TV',
+                        border: OutlineInputBorder(),
+                        prefixIcon: Icon(Icons.keyboard)),
+                    onChanged: (v) => _run(() => widget.conn.text(v)),
+                    onSubmitted: (_) => _run(() => widget.conn.key('ok')),
+                  ),
+                ),
+              ),
               const SizedBox(height: 20),
               Wrap(spacing: 8, children: [
                 for (var i = 0; i < sc.length; i++)

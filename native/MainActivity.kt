@@ -6,6 +6,7 @@ import android.bluetooth.*
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -45,6 +46,19 @@ class MainActivity : FlutterActivity() {
                     "hidDevices" -> r.success(adapter().bondedDevices.map { mapOf("name" to it.name, "address" to it.address) })
                     "hidConnect" -> r.success(hid?.connect(adapter().getRemoteDevice(c.arguments as String)) ?: false)
                     "hidKey" -> r.success(hidKey(c.arguments as String))
+                    "hidChar" -> r.success(hidChar(c.arguments as String))
+                    "volume" -> {
+                        val am = getSystemService(AUDIO_SERVICE) as AudioManager
+                        val dir = when (c.arguments as String) {
+                            "volup" -> AudioManager.ADJUST_RAISE
+                            "voldown" -> AudioManager.ADJUST_LOWER
+                            else -> AudioManager.ADJUST_TOGGLE_MUTE
+                        }
+                        am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, AudioManager.FLAG_SHOW_UI)
+                        r.success(true)
+                    }
+                    "setText" -> r.success(RemoteService.inst?.setText(c.arguments as String) ?: false)
+                    "hasField" -> r.success(RemoteService.inst?.hasField() ?: false)
                     else -> r.notImplemented()
                 }
             } catch (t: Throwable) { r.error("err", t.message, null) }
@@ -93,11 +107,40 @@ class MainActivity : FlutterActivity() {
         return true
     }
 
+    private fun hidChar(s: String): Boolean {
+        val h = hid ?: return false
+        val d = host ?: return false
+        if (s.isEmpty()) return false
+        val ch = s[0]
+        var mod = 0
+        val code: Int
+        when {
+            ch in 'a'..'z' -> code = 0x04 + (ch - 'a')
+            ch in 'A'..'Z' -> { mod = 2; code = 0x04 + (ch - 'A') }
+            ch in '1'..'9' -> code = 0x1E + (ch - '1')
+            ch == '0' -> code = 0x27
+            ch == ' ' -> code = 0x2C
+            ch == '.' -> code = 0x37
+            ch == ',' -> code = 0x36
+            ch == '-' -> code = 0x2D
+            ch == '\'' -> code = 0x34
+            ch == '/' -> code = 0x38
+            ch == '@' -> { mod = 2; code = 0x1F }
+            ch == '!' -> { mod = 2; code = 0x1E }
+            ch == '?' -> { mod = 2; code = 0x38 }
+            else -> return false
+        }
+        val r = ByteArray(8)
+        r[0] = mod.toByte(); r[2] = code.toByte()
+        h.sendReport(d, 1, r); h.sendReport(d, 1, ByteArray(8))
+        return true
+    }
+
     private fun hidKey(k: String): Boolean {
         val h = hid ?: return false
         val d = host ?: return false
-        val kc = mapOf("up" to 0x52, "down" to 0x51, "left" to 0x50, "right" to 0x4F, "ok" to 0x28)
-        val cc = mapOf("home" to 0x0223, "back" to 0x0224, "voice" to 0x00CF)
+        val kc = mapOf("up" to 0x52, "down" to 0x51, "left" to 0x50, "right" to 0x4F, "ok" to 0x28, "bksp" to 0x2A)
+        val cc = mapOf("home" to 0x0223, "back" to 0x0224, "voice" to 0x00CF, "volup" to 0xE9, "voldown" to 0xEA, "mute" to 0xE2)
         if (kc.containsKey(k)) {
             val r = ByteArray(8); r[2] = kc[k]!!.toByte()
             h.sendReport(d, 1, r); h.sendReport(d, 1, ByteArray(8))

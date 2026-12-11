@@ -2,6 +2,7 @@ package com.example.tv_remote
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
+import android.os.Bundle
 import android.view.View
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -12,6 +13,16 @@ class RemoteService : AccessibilityService() {
     override fun onUnbind(i: Intent?): Boolean { inst = null; return super.onUnbind(i) }
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {}
     override fun onInterrupt() {}
+
+    fun hasField(): Boolean =
+        rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.isEditable == true
+
+    fun setText(t: String): Boolean {
+        val f = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+        val b = Bundle()
+        b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, t)
+        return f.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)
+    }
 
     fun press(k: String) {
         when (k) {
